@@ -22,6 +22,7 @@ class WebTests(unittest.TestCase):
         self.cfg={k:str(self.root/k) for k in ['incoming','tmp','trash','state','requests','auth']}
         for k in ['incoming','tmp','trash','state','requests']: Path(self.cfg[k]).mkdir()
         Path(self.cfg['auth']).write_text(json.dumps({'username':'leo','password_hash':generate_password_hash('testing-only',method='pbkdf2:sha256:1000'),'secret':'testing-secret'}))
+        (Path(self.cfg['state']) / 'control.lock').touch()
         self.app=create_app(self.cfg); self.app.testing=True; self.client=self.app.test_client()
         self.net=Path(self.cfg['incoming'])
         self.client.get('/login')
@@ -66,8 +67,9 @@ class WebTests(unittest.TestCase):
               'udc':{'20980000.usb':'configured'},
               'udc_details':{'20980000.usb':{'state':'configured','speed':'high-speed','function':'g_mass_storage'}},
               'lun_files':{'/sys/fake/lun0/file':'/srv/mobileusb/usb.img'}}
-        with patch('web.usb_state',return_value=live):
-            data=self.client.get('/status').get_json()
+        from controller import status_write
+        status_write(self.cfg, usb=live)
+        data=self.client.get('/status').get_json()
         self.assertEqual(data['target_view']['code'],'configured')
         self.assertIn('should see MobileUSB',data['target_view']['message'])
         self.assertEqual(data['target_view']['speed'],'high-speed')
@@ -96,6 +98,43 @@ class WebTests(unittest.TestCase):
         self.assertIn('id="drop-zone"',data)
         self.assertIn('Force disconnect',data)
         self.assertIn('Force present',data)
+
+    def test_sync_refused_after_pending_presentation(self):
+        self.assertEqual(self.post('/usb-control', {'action':'present'}).status_code, 302)
+        self.assertEqual(self.post('/sync', {'host_ejected':'yes'}).status_code, 409)
+        self.assertFalse((Path(self.cfg['requests']) / 'refresh.json').exists())
+
+    def test_no_requests_during_controller_work(self):
+        from common import lock
+        with lock(Path(self.cfg['state']) / 'control.lock'):
+            self.assertEqual(self.post('/sync', {'host_ejected':'yes'}).status_code, 409)
+            self.assertEqual(self.post('/usb-control', {'action':'present'}).status_code, 409)
+        self.assertEqual(list(Path(self.cfg['requests']).iterdir()), [])
+
+    def test_status_never_claims_configured_when_media_missing(self):
+        live={'module_loaded':True,'host_ejected':False,'udc':{'usb':'configured'},'lun_files':{}}
+        from controller import status_write
+        status_write(self.cfg, usb=live)
+        data = self.client.get('/status').get_json()
+        self.assertEqual(data['target_view']['code'], 'unknown')
+
+    def test_browser_uses_cached_controller_state_without_calling_sysfs(self):
+        from controller import status_write
+        live = dict(module_loaded=True, host_ejected=True, lun_files={'/fake/lun0/file':''})
+        status_write(self.cfg, phase='ejected', usb=live)
+        with patch('web.usb_state', side_effect=AssertionError('web must not read live LUNs'), create=True):
+            self.assertEqual(self.client.get('/status').get_json()['target_view']['code'], 'ejected')
+            self.assertEqual(self.client.get('/').status_code, 200)
+
+    def test_expired_snapshot_is_not_live_usb_status(self):
+        from controller import status_write
+        live = dict(module_loaded=True, host_ejected=False,
+                    udc={'usb':'configured'}, lun_files={'/fake/lun0/file':'image'})
+        status_write(self.cfg, phase='ready', usb=live)
+        os.utime(Path(self.cfg['state']) / 'usb.stamp', (1,1))
+        data = self.client.get('/status').get_json()
+        self.assertEqual(data['target_view']['code'], 'unknown')
+        self.assertIn('stale', data['target_view']['message'])
 
     def test_other_templates(self):
         (self.net/'a.txt').write_bytes(b'abc')

@@ -36,7 +36,7 @@ MOBILEUSB_TESTING=1 PYTHONPATH="$HERE/src" /usr/bin/python3 - "$HERE/tests" <<'P
 import sys, unittest
 suite = unittest.defaultTestLoader.discover(sys.argv[1])
 result = unittest.TextTestRunner(verbosity=2).run(suite)
-if not result.wasSuccessful() or result.skipped:
+if not result.wasSuccessful() or result.skipped or result.testsRun < 95:
     raise SystemExit('Pre-install tests did not all pass. Existing implementation was not replaced.')
 PY
 
@@ -110,9 +110,9 @@ install -d -o "$USER_ID" -g "$GROUP_ID" -m 700 /srv/mobileusb/.upload-tmp /srv/m
 chown "$USER_ID:$GROUP_ID" /srv/mobileusb/incoming
 # Existing trusted owner remains; imported files are chowned after successful copies.
 touch /var/lib/mobileusb/data.lock /var/lib/mobileusb/control.lock
-chown root:"$GROUP_ID" /var/lib/mobileusb/data.lock
+chown root:"$GROUP_ID" /var/lib/mobileusb/data.lock /var/lib/mobileusb/control.lock
 chmod 660 /var/lib/mobileusb/data.lock
-chmod 600 /var/lib/mobileusb/control.lock
+chmod 640 /var/lib/mobileusb/control.lock
 
 /usr/bin/python3 - <<'PY'
 import json, os, pathlib, secrets
@@ -120,7 +120,7 @@ from werkzeug.security import generate_password_hash
 uid,gid=int(os.environ['USER_ID']),int(os.environ['GROUP_ID'])
 cfg={'incoming':'/srv/mobileusb/incoming','image':'/srv/mobileusb/usb.img','mount':'/mnt/mobileusb',
      'tmp':'/srv/mobileusb/.upload-tmp','trash':'/srv/mobileusb/.trash','requests':'/srv/mobileusb/.requests',
-     'state':'/var/lib/mobileusb','auth':'/etc/mobileusb/web-auth.json','uid':uid,'gid':gid}
+     'state':'/var/lib/mobileusb','runtime':'/run/mobileusb','auth':'/etc/mobileusb/web-auth.json','uid':uid,'gid':gid}
 if len({os.stat(cfg[k]).st_dev for k in ['incoming','tmp','trash']}) != 1:
     raise SystemExit('Incoming, temporary uploads and trash must be on the same filesystem.')
 pathlib.Path('/etc/mobileusb/config.json').write_text(json.dumps(cfg,indent=2)+'\n')
@@ -186,7 +186,7 @@ WantedBy=multi-user.target
 EOF
 cat > /etc/systemd/system/mobileusb-refresh.service <<'EOF'
 [Unit]
-Description=MobileUSB ejection-aware synchronization
+Description=MobileUSB status and explicit USB requests
 After=mobileusb.service
 [Service]
 Type=oneshot
@@ -196,7 +196,7 @@ TimeoutStopSec=10min
 EOF
 cat > /etc/systemd/system/mobileusb-refresh.timer <<'EOF'
 [Unit]
-Description=Check for a safe MobileUSB handoff every ten seconds
+Description=Check MobileUSB status and explicit requests every ten seconds
 [Timer]
 OnBootSec=30s
 OnUnitInactiveSec=10s
@@ -264,4 +264,4 @@ PY
 trap - ERR
 printf '\n%s\n' 'MobileUSB upgrade installed. No reboot is required.' "Configuration backup: $BACKUP" 'Login credentials (different from SSH):'
 if [ -f /root/mobileusb-web-login.txt ]; then cat /root/mobileusb-web-login.txt; else echo 'Existing web credentials retained.'; fi
-printf '\n%s\n' 'Backups contain program/configuration files, not usb.img or a snapshot of incoming.' 'Only eject/unmount-triggered or explicitly acknowledged sync is enabled. The old automatic disconnect watcher is disabled.' 'Status: sudo mobileusb-status' 'Rollback after host ejection: sudo mobileusb-rollback --host-ejected'
+printf '\n%s\n' 'Backups contain program/configuration files, not usb.img or a snapshot of incoming.' 'Ejection leaves the media ejected. Request sync only after the target has stopped using the drive.' 'Status: sudo mobileusb-status' 'Rollback after host ejection: sudo mobileusb-rollback --host-ejected'

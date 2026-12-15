@@ -1,9 +1,10 @@
 # MobileUSB v2: web file manager and conservative two-way reconciliation
 
-> Repository snapshot: application code and the self-contained upgrade installer
-> are preserved from the v2 package. See [deployment state](docs/DEPLOYMENT_STATE.md)
-> for the user-reported successful installation and the limits of this snapshot.
-> See [publishing instructions](docs/PUBLISH.md) for the prepared Git repository.
+> **Unreleased stability fix based on 2.1.0.** Ejection no longer triggers
+> automatic synchronization or reconnection. After a safe handoff, use **Sync**
+> to publish and reconnect, or **Force present** to show the existing image.
+> See [idle disconnect investigation and staged validation](docs/STABILITY.md).
+> [Deployment history](docs/DEPLOYMENT_STATE.md) is historical, not live evidence.
 
 ## Target installation
 
@@ -18,9 +19,14 @@ This package is an installer, not a claim that the live Pi has been changed. It 
 
 ## Install
 
+For a printer that has frozen or reset, **keep it disconnected**. Validate on
+a separate computer with backups first. Do not install or reboot during a print.
+This version also changes lock permissions and runtime configuration: copying
+only the Python files into an older installation is not sufficient.
+
 1. Back up irreplaceable files from both the existing USB volume and incoming.
 2. Copy `mobileusb-upgrade.sh` to `/home/leo/` using SCP or an SFTP client.
-3. Eject/unmount the USB volume on the target computer. Leave the USB cable connected so the Pi stays powered. Stop any other direct SFTP/SMB writes to incoming during installation.
+3. Eject/unmount on the test computer and ensure the Pi has stable power. Do not unplug its only power source while running. Stop direct SFTP/SMB writes to incoming during installation.
 4. Over Wi-Fi SSH run:
 
 ```bash
@@ -39,9 +45,9 @@ The backup is under `/var/backups/mobileusb/`. It includes program/configuration
 
 ## What the browser can do
 
-Browse folders, upload multiple files (file picker or drag-and-drop), replace existing incoming files, download, create folders, rename, edit UTF-8 text files up to 1 MiB, delete to Trash, restore or permanently remove Trash items, view live target-facing USB state, and request a safe synchronization. File deletions and overwrites made in the browser retain the prior incoming copy in `/srv/mobileusb/.trash` until you purge it.
+Browse folders, upload multiple files (file picker or drag-and-drop), replace existing incoming files, download, create folders, rename, edit UTF-8 text files up to 1 MiB, delete to Trash, restore or permanently remove Trash items, view the latest USB state snapshot, and request a safe synchronization. File deletions and overwrites made in the browser retain the prior incoming copy in `/srv/mobileusb/.trash` until you purge it.
 
-The USB status panel reports whether the target should currently see MobileUSB, plus the live UDC state, negotiated speed, gadget function, backing image, queued-change state, and last sync. The web controls can queue a force disconnect (simulated unplug) or force present (simulated replug). Force disconnect requires explicit acknowledgement that the target is idle and no longer using the drive. Force present reconnects the existing USB image and does not silently synchronize queued browser changes.
+The USB status panel reports whether the target should currently see MobileUSB, plus the most recently observed UDC state, negotiated speed, gadget function, backing image, queued-change state, and last sync. The web controls can queue a force disconnect (simulated unplug) or force present (simulated replug). Force disconnect requires explicit acknowledgement that the target is idle and no longer using the drive. Force present reconnects the existing USB image and does not silently synchronize queued browser changes. The browser reads a controller snapshot, not kernel device files. Observations normally occur every ten seconds; after 35 seconds without an update the UI marks the details as stale. This display cannot tell whether a device is printing or has flushed its cache.
 
 Normal uploads choose an unused `_1`, `_2`, etc. name instead of overwriting. Enable the explicit replace checkbox to replace a matching file. Uploads are completed in `/srv/mobileusb/.upload-tmp` before becoming visible in incoming. Incoming, temporary uploads, and Trash must be on the same local filesystem.
 
@@ -54,9 +60,10 @@ A normal USB mass-storage gadget is a block device, not a live shared folder. Th
 Therefore this upgrade disables the old upload-triggered immediate disconnect watcher. It does NOT periodically yank an actively mounted writable USB disk.
 
 - Web changes are queued immediately in incoming.
-- The timer checks every ten seconds for a genuine SCSI media-eject event (an empty live LUN `file` attribute).
-- When such an event is detected, it unloads the gadget, checks the FAT filesystem without repairing it, mounts the image exclusively, reconciles files, verifies the result, unmounts, and reconnects the gadget.
-- When a host does not issue the recognizable eject command, eject/unmount on the host, then use the browser's acknowledged **Sync now / reconnect USB** action. The acknowledgement is a user assertion, not proof of cache flushing. Do not use it while the target is reading, copying, printing, or writing from this drive.
+- Every ten seconds the controller checks for explicit commands and observes USB status. A host-ejected LUN stays ejected even if there are queued uploads. An ordinary tick never unloads or reloads USB, mounts the image, or runs a sync.
+- When ready, first eject/unmount the volume and keep the host from using it. Then choose **Sync queued changes / reconnect USB**. The controller disconnects once, checks FAT without repairing it, mounts the image exclusively, reconciles, verifies, unmounts, and presents it once. There is no replug retry.
+- The acknowledgement is a user assertion, not proof of cache flushing. Never acknowledge while the target could be reading, copying, printing, or writing from the drive. If a host lacks safe eject, do not use this control as a substitute.
+- A CLI or service operation supersedes queued browser commands. Conflicting, expired, or malformed commands are ignored. If a request is refused, check the target again before retrying.
 - No physical unplug is required. Wi-Fi/SSH stay independent of logical USB reconnection.
 - Boot also reconciles before presenting USB, provided no conflicting gadget is already active and no previous recovery is pending.
 - On an error, the controller never knowingly binds a locally mounted image. FAT errors are not automatically repaired. Inspect the reported error before proceeding.
@@ -89,9 +96,9 @@ USB host metadata folders (`System Volume Information`, `$RECYCLE.BIN`, `.Spotli
 
 ## Why it does not recurse
 
-There is one reconciliation engine, one controller lock, and a shared incoming-data lock for browser mutations. The previous filesystem-triggered path unit is disabled. The timer only syncs after a safe handoff or explicit acknowledgement, and hash-based reconciliation converges. Importing a target file into incoming does not start a second copy engine or generate an endless family of duplicates.
+There is one reconciliation engine, one controller lock, and a shared incoming-data lock for browser mutations. The previous filesystem-triggered path unit is disabled. The timer only syncs for an explicit, acknowledged dashboard request, and hash-based reconciliation converges. Importing a target file into incoming does not start a second copy engine or generate an endless family of duplicates.
 
-Direct SCP/SMB writers do not honor the browser lock. Stop them before syncing; use the web manager for coordinated mutations. The engine checks for external changes and aborts when detected, but cannot make arbitrary external writers transactional.
+Browser uploads are flagged immediately. Direct SCP/SMB changes are checked by size, name and timestamp roughly every five minutes; a same-size edit with a preserved timestamp may not light up the queued indicator. An explicit sync still hashes file contents. Direct SCP/SMB writers do not honor the browser lock. Stop them before syncing; use the web manager for coordinated mutations. The engine checks for external changes and aborts when detected, but cannot make arbitrary external writers transactional.
 
 ## Runtime components
 
@@ -103,7 +110,7 @@ Direct SCP/SMB writers do not honor the browser lock. Stop them before syncing; 
 - `/var/lib/mobileusb/recovery-required.json`: present during an incomplete/failed sync; never delete blindly.
 - `/var/lib/mobileusb/status.json`: browser/CLI status.
 - `mobileusb.service`: checked boot reconciliation and USB presentation.
-- `mobileusb-refresh.timer` -> `mobileusb-refresh.service`: ejection/request polling.
+- `mobileusb-refresh.timer` -> `mobileusb-refresh.service`: status snapshots and explicit requests only.
 - `wireless-upload.service`: now a **system-level** unit with `User=leo`. The old user-level unit is disabled and backed up.
 - The old `mobileusb-refresh.path` remains on disk but is disabled.
 
@@ -129,7 +136,7 @@ sudo mobileusb-refresh --host-ejected
 
 Without `--host-ejected`, the refresh command requires the controller itself to observe ejection (or no loaded mass-storage module). It refuses to remove a still-owned writable disk.
 
-## Acceptance test on the actual hardware
+## Acceptance test with a spare test computer, not a printer
 
 1. In the web manager, upload `network-test.txt` with `network original` as content. Eject/unmount the target and synchronize. Verify it appears on USB.
 2. On the target, create `target-test.txt`, and change `network-test.txt` to `target edit`. Eject/unmount and synchronize.
@@ -160,7 +167,7 @@ This is not a full crash-proof transactional filesystem. Sudden power loss can s
 
 ## Validation record
 
-At package creation, the 34 reconciliation tests and 10 mocked-controller tests passed locally, including randomized repeated convergence. Python and shell syntax were checked. This environment could not fetch Flask dependencies, so the 17 HTTP/web tests were not executed locally. The installer requires all 61 tests, including those 17 web tests, to pass on the Pi before replacing any code/services. A live USB controller, FAT loop mount, Android behavior, reboot, and power-loss recovery were not exercised here.
+The installer now requires at least 95 passing tests with no skips, including mocked controller, web, failure-injection, and reconciliation checks. For local reproduction and limitations see [the stability note](docs/STABILITY.md). The bundled `test-results.log` is historical; it is not a current hardware log.
 
 ## Primary technical references
 

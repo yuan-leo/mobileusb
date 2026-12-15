@@ -29,12 +29,24 @@ function updateUsbStatus(s) {
 }
 
 async function refreshStatus() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const response = await fetch('/status', {credentials: 'same-origin'});
-    if (!response.ok || response.redirected) return;
+    if (document.hidden) return;
+    const response = await fetch('/status', {credentials: 'same-origin', signal: controller.signal});
+    if (!response.ok || response.redirected) throw new Error('Status unavailable');
     updateUsbStatus(await response.json());
   } catch (_) {
-    /* A temporary network disconnect should not replace the existing status. */
+    const badge = document.getElementById('target-badge');
+    if (badge) {
+      badge.textContent = 'Status unavailable';
+      badge.className = 'status-badge status-unknown';
+    }
+    text('target-message', 'Status update failed. Details may be stale; do not assume the host is idle.');
+  } finally {
+    clearTimeout(timeout);
+    // Avoid accumulating concurrent requests on a slow Pi or a stalled link.
+    setTimeout(refreshStatus, 3000);
   }
 }
 
@@ -86,4 +98,3 @@ function initDropZone() {
 
 initDropZone();
 refreshStatus();
-setInterval(refreshStatus, 3000);

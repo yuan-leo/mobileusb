@@ -116,6 +116,28 @@ class SyncTests(unittest.TestCase):
     def test_safe_paths(self):
         for bad in ['../etc/passwd','/etc/passwd','a/../../b','a\\b','CON','hello:bad']:
             with self.subTest(path=bad), self.assertRaises(SafetyError): safe_path(self.net,bad,False)
+    def test_unreadable_subtree_is_not_an_incoming_deletion(self):
+        self.put(self.net, 'folder/item', b'original')
+        self.sync()
+        real_scandir = os.scandir
+        def broken_scandir(path):
+            if path == str(self.net / 'folder') or path == self.net / 'folder':
+                raise OSError('simulated I/O error')
+            return real_scandir(path)
+        with patch('os.scandir', side_effect=broken_scandir), self.assertRaises((SafetyError, OSError)):
+            self.sync()
+        self.assertEqual((self.usb / 'folder/item').read_bytes(), b'original')
+
+    def test_extensionless_conflict_does_not_accumulate_suffixes(self):
+        self.put(self.net,'report',b'web')
+        self.put(self.usb,'report',b'host')
+        self.sync()
+        dup = next(p for p in self.usb.iterdir() if '.target-' in p.name)
+        dup.write_bytes(b'new host value')
+        self.sync()
+        self.assertEqual(len(list(self.net.iterdir())), 3)
+        self.assertTrue(all(p.name.count('.target-') <= 1 for p in self.net.iterdir()))
+
     def test_randomized_convergence(self):
         r=random.Random(71)
         for cycle in range(40):

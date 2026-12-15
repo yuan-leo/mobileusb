@@ -1,7 +1,7 @@
 {% extends 'base.html' %}{% block body %}
 <section class="card">
   <div class="section-head">
-    <div><h1>USB drive status</h1><p class="muted">Live view of how MobileUSB should appear to the connected target.</p></div>
+    <div><h1>USB drive status</h1><p class="muted">Latest USB snapshot, normally updated every ten seconds. This cannot confirm the target is idle.</p></div>
     <span id="target-badge" class="status-badge status-{{ status.get('target_view', {}).get('code', 'unknown') }}">{{ status.get('target_view', {}).get('label', 'Starting') }}</span>
   </div>
   <p id="target-message" class="target-message" aria-live="polite">{{ status.get('target_view', {}).get('message', 'Reading USB controller state...') }}</p>
@@ -42,7 +42,7 @@
     <label class="check"><input type="checkbox" name="host_ejected" value="yes" required>I have ejected/unmounted the USB drive on the target and it is no longer using it.</label>
     <button>Sync queued changes / reconnect USB</button>
   </form>
-  <p class="muted">Use sync when you need browser changes copied into the USB image. Usually synchronization starts automatically after a target ejects the media.</p>
+  <p class="muted">Use sync when you need browser changes copied into the USB image. An eject leaves the media ejected. The timer never reconnects it on its own. Only sync after the target has stopped using the drive, never during a print.</p>
 </section>
 
 <section class="card tools">

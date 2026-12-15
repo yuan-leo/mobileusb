@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased - idle USB stability
+
+- Leave an ejected volume ejected. Only an explicit refresh, acknowledged web
+  sync, or a clean boot reconciles storage. No timer-driven unplug/replug.
+- Serialize web and CLI handoffs, reject conflicting or expired requests,
+  and make presentation consistent on the CLI and in the dashboard.
+- Persist recovery state before disconnect, fail closed on incomplete scans,
+  keep extensionless conflict names bounded, and close temporary copy streams
+  on source-open failures.
+- Isolate live USB reads from the web server, bound idle status waits, use
+  volatile freshness stamps, and throttle background filesystem scans.
+- Require the expanded pre-install test suite. See [stability notes](docs/STABILITY.md).
+
 ## 2.1.0
 
 Add a live target-facing USB status panel, guarded force disconnect/present controls,

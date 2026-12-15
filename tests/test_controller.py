@@ -25,13 +25,14 @@ class ControllerTests(unittest.TestCase):
     def test_auto_never_syncs_just_because_network_changed(self):
         with patch.object(controller,'usb_state',return_value={'module_loaded':True,'host_ejected':False}),patch.object(controller,'sync_once') as sync:
             controller.poll(self.cfg); sync.assert_not_called()
-    def test_eject_triggers_sync(self):
+    def test_idle_eject_waits_for_explicit_sync(self):
         with patch.object(controller,'usb_state',return_value={'module_loaded':True,'host_ejected':True}),patch.object(controller,'sync_once') as sync:
-            controller.poll(self.cfg); sync.assert_called_once_with(self.cfg,acknowledged=False)
+            controller.poll(self.cfg); sync.assert_not_called()
     def test_explicit_handoff_triggers_sync(self):
         (Path(self.cfg['requests'])/'refresh.json').write_text(json.dumps({'host_ejected':True,'time':__import__('time').time(),'boot_id':Path('/proc/sys/kernel/random/boot_id').read_text().strip()}))
         with patch.object(controller,'usb_state',return_value={'module_loaded':True,'host_ejected':False}),patch.object(controller,'sync_once') as sync:
-            controller.poll(self.cfg); sync.assert_called_once_with(self.cfg,acknowledged=True)
+            controller.poll(self.cfg); sync.assert_called_once()
+            self.assertTrue(sync.call_args.kwargs['acknowledged'])
     def test_control_disconnect_requires_target_safe_ack(self):
         request=Path(self.cfg['requests'])/'control.json'
         request.write_text(json.dumps({'action':'disconnect','time':__import__('time').time(),
@@ -77,6 +78,54 @@ class ControllerTests(unittest.TestCase):
         with patch.object(controller,'assert_our_image'),patch.object(controller,'ensure_not_local'),patch.object(controller,'run') as run:
             with self.assertRaises(SafetyError): controller.present(self.cfg)
             run.assert_not_called()
+    def test_present_recovers_ejected_media_only_once(self):
+        ejected = {'module_loaded':True, 'host_ejected':True}
+        with patch.object(controller, 'assert_our_image'), patch.object(controller, 'ensure_not_local'), \
+                patch.object(controller, 'usb_state', return_value=ejected), \
+                patch.object(controller, 'module_loaded', side_effect=[True, False]), \
+                patch.object(controller, 'disconnect') as disconnect, patch.object(controller, 'run') as run, \
+                patch.object(controller, 'UDC_ROOT', Path(self.cfg['state']), create=True):
+            (Path(self.cfg['state']) / 'fake-udc').mkdir()
+            controller.present(self.cfg)
+        disconnect.assert_called_once()
+        run.assert_called_once()
+        self.assertEqual(json.loads((Path(self.cfg['state']) / 'status.json').read_text())['phase'], 'ejected')
+
+    def test_present_does_not_cycle_an_already_loaded_drive(self):
+        live = {'module_loaded':True, 'host_ejected':False,
+                'lun_files':{'/fake/lun0/file':self.cfg['image']}}
+        with patch.object(controller, 'assert_our_image'), patch.object(controller, 'ensure_not_local'), \
+                patch.object(controller, 'usb_state', return_value=live), \
+                patch.object(controller, 'module_loaded', return_value=True), \
+                patch.object(controller, 'disconnect') as disconnect, patch.object(controller, 'run') as run:
+            controller.present(self.cfg)
+        disconnect.assert_not_called()
+        run.assert_not_called()
+
+    def test_sysfs_lun_discovery_is_scoped_and_missing_is_not_eject(self):
+        udc = self.root / 'class' / 'udc'
+        udc.mkdir(parents=True)
+        device = self.root / 'platform' / 'usb'
+        real = device / 'udc' / 'usb'
+        real.mkdir(parents=True)
+        (udc / 'usb').symlink_to(real, target_is_directory=True)
+        (real / 'state').write_text('configured')
+        unrelated = device / 'elsewhere' / 'lun0'
+        unrelated.mkdir(parents=True)
+        (unrelated / 'file').touch()
+        (unrelated / 'ro').touch()
+        with patch.object(controller, 'UDC_ROOT', udc, create=True), \
+                patch.object(controller, 'module_loaded', return_value=True), \
+                patch.object(os, 'walk', side_effect=AssertionError('recursive sysfs walk')):
+            self.assertFalse(controller.usb_state(self.cfg)['host_ejected'])
+            lun = device / 'gadget.0' / 'lun0'
+            lun.mkdir(parents=True)
+            (lun / 'file').touch()
+            (lun / 'ro').touch()
+            self.assertTrue(controller.usb_state(self.cfg)['host_ejected'])
+            (lun / 'file').write_text(self.cfg['image'])
+            self.assertFalse(controller.usb_state(self.cfg)['host_ejected'])
+
     def test_wrong_filesystem_not_formatted(self):
         cp=subprocess.CompletedProcess([],0,'ext4\n')
         with patch.object(controller,'assert_our_image'),patch.object(controller,'usb_state',return_value={'module_loaded':False,'host_ejected':False}),patch.object(controller,'disconnect'),patch.object(controller,'ensure_not_local'),patch.object(controller,'run',return_value=cp) as run:

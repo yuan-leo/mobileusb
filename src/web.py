@@ -13,7 +13,7 @@ import uuid
 from flask import Flask, Request, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash
 from common import FAT_MAX, SafetyError, atomic_json, fsync_dir, hash_file, load_config, lock, read_json, relative_path, safe_path, validate_name
-from controller import usb_state
+from controller import REQUEST_NAMES, STAMP_TTL, stamp_is_fresh, stamp_path
 
 
 def describe_target(usb):
@@ -33,7 +33,10 @@ def describe_target(usb):
         message = "The target should not see MobileUSB."
     elif usb.get("host_ejected"):
         code, label = "ejected", "Media ejected"
-        message = "The USB function is present, but the target has ejected the storage media."
+        message = "Media is ejected. It will stay ejected until an explicit Sync or Force present."
+    elif not media:
+        code, label = "unknown", "Media state unavailable"
+        message = "The gadget is loaded but its backing image cannot be confirmed. Do not assume the host is idle."
     elif "configured" in states:
         code, label = "configured", "Connected / configured"
         message = "The target should see MobileUSB as a USB mass-storage drive."
@@ -197,16 +200,18 @@ def create_app(config=None):
         value = read_json(state / "status.json", {})
         value["sd_free"] = shutil.disk_usage(root).free
         value["queued"] = (queue / "pending").exists() or value.get("pending", False)
-        value["usb_control_pending"] = (queue / "control.json").exists()
-        try:
-            live = usb_state(cfg)
+        value["usb_control_pending"] = any(os.path.lexists(queue / name) for name in REQUEST_NAMES)
+        live = value.get("usb", {})
+        fresh = stamp_is_fresh(stamp_path(cfg, "usb.stamp"), STAMP_TTL)
+        if (state / "recovery-required.json").exists() and value.get("phase") != "syncing":
+            value["phase"] = "recovery-required"
+        value["target_view"] = describe_target(live)
+        if not fresh or value.get("phase") in ("error", "recovery-required", "syncing"):
+            value["target_view"].update(code="unknown", label="Status unavailable",
+                                        message="Last known details may be stale; do not assume the host is idle.")
+            value["usb_live"] = {}
+        else:
             value["usb_live"] = live
-            value["target_view"] = describe_target(live)
-        except (OSError, SafetyError) as error:
-            live = value.get("usb", {})
-            value["usb_live"] = live
-            value["target_view"] = describe_target(live)
-            value["target_view"]["read_error"] = str(error)
         return value
 
     @app.get("/status")
@@ -372,6 +377,15 @@ def create_app(config=None):
                     items.append(dict(meta, id=p.name))
         return render_template("trash.html", items=sorted(items, key=lambda v: -v["time"]))
 
+    def enqueue(name, **payload):
+        # Both web threads and all controller entry points share this lock.
+        # Never enqueue against an in-flight or previously queued presentation.
+        with lock(state / "control.lock", timeout=0, read_only=True):
+            if any(os.path.lexists(queue / item) for item in REQUEST_NAMES):
+                raise SafetyError("A USB control or synchronization request is already queued")
+            payload.update(time=time.time(), boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+            atomic_json(queue / name, payload, mode=0o600)
+
     @app.post("/usb-control")
     def usb_control():
         rel = relative_path(request.form.get("path", ""))
@@ -380,14 +394,7 @@ def create_app(config=None):
             abort(400)
         if action == "disconnect" and request.form.get("target_safe") != "yes":
             raise SafetyError("Force disconnect simulates pulling the USB drive. Confirm the target is idle/ejected before continuing.")
-        current = get_status()
-        if current.get("phase") == "syncing" or (queue / "refresh.json").exists() or (queue / "control.json").exists():
-            raise SafetyError("A USB control or synchronization request is already running or queued")
-        payload = {"action": action, "time": time.time(),
-                   "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
-        if action == "disconnect":
-            payload["target_safe"] = True
-        atomic_json(queue / "control.json", payload, mode=0o600)
+        enqueue("control.json", action=action, **({"target_safe": True} if action == "disconnect" else {}))
         if action == "disconnect":
             flash("USB disconnect requested. This simulates unplugging the drive; status will update after the controller runs.")
         else:
@@ -398,11 +405,7 @@ def create_app(config=None):
     def sync():
         if request.form.get("host_ejected") != "yes":
             raise SafetyError("Eject or unmount the USB drive on the target first, then acknowledge the handoff")
-        if get_status().get("phase") == "syncing" or (queue / "refresh.json").exists():
-            raise SafetyError("A sync is already running or queued")
-        # A fixed request file, not a shell command or path supplied to a root process.
-        atomic_json(queue / "refresh.json", {"host_ejected": True, "time": time.time(),
-                    "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}, mode=0o600)
+        enqueue("refresh.json", host_ejected=True)
         flash("Sync requested. The status will update when the controller runs.")
         return redirect(url_for("index"))
     return app

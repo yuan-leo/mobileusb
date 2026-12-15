@@ -9,7 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
-from common import SafetyError, atomic_json, copy_atomic, hash_file, read_json, scan, signature
+from common import SafetyError, atomic_json, copy_atomic, hash_file, read_json, scan, scan_error, signature
 
 
 def _parents(path):
@@ -40,7 +40,9 @@ def _add_dirs(root, path, tree, owner):
 
 def _duplicate_name(original, digest, tree, force_root=False):
     p = PurePosixPath(original)
-    # A edited duplicate does not accumulate repeated '.target-' suffixes.
+    # Path.suffix treats an extensionless conflict's marker as its extension.
+    if re.fullmatch(r"\.target-[0-9a-f]{12,64}(?:-\d+)?", p.suffix):
+        p = p.with_suffix("")
     stem = re.sub(r"\.target-[0-9a-f]{12,64}(?:-\d+)?$", "", p.stem)
     while len(stem.encode("utf-8")) > 110:
         stem = stem[:-1]
@@ -128,7 +130,7 @@ def reconcile(incoming, target, manifest_path, owner=None):
         copy_atomic(target / rel, incoming / dest, digest, owner)
     # Files/directories made by the root sync worker must remain editable by the web user.
     if owner is not None:
-        for basepath, dirs, files in os.walk(incoming, followlinks=False):
+        for basepath, dirs, files in os.walk(incoming, followlinks=False, onerror=scan_error):
             for name in dirs + files:
                 p = Path(basepath) / name
                 if p.is_symlink():

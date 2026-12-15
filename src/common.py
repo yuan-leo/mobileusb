@@ -18,6 +18,10 @@ class SafetyError(RuntimeError):
     pass
 
 
+class StorageBusy(SafetyError):
+    pass
+
+
 def load_config(path=None):
     p = Path(path or os.environ.get("MOBILEUSB_CONFIG", "/etc/mobileusb/config.json"))
     return json.loads(p.read_text())
@@ -58,9 +62,12 @@ def fsync_dir(path):
 
 
 @contextlib.contextmanager
-def lock(path, timeout=30, shared=False):
+def lock(path, timeout=30, shared=False, read_only=False):
     # Installer creates the lock in a root-owned, non-writable directory.
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o660)
+    # Linux flock works on a read-only local file, including the web process's
+    # read-only view of control.lock. Only root may create that lock.
+    flags = os.O_RDONLY if read_only else (os.O_RDWR | os.O_CREAT)
+    fd = os.open(path, flags | os.O_NOFOLLOW, 0o660)
     start = time.monotonic()
     try:
         while True:
@@ -69,7 +76,7 @@ def lock(path, timeout=30, shared=False):
                 break
             except BlockingIOError:
                 if time.monotonic() - start >= timeout:
-                    raise SafetyError("Storage is busy. Try again after synchronization finishes.")
+                    raise StorageBusy("Storage is busy. Try again after synchronization finishes.")
                 time.sleep(0.1)
         yield
     finally:
@@ -134,12 +141,18 @@ def hash_file(path):
     return h.hexdigest()
 
 
+def scan_error(error):
+    # os.walk silently skips unreadable directories by default; a partial
+    # incoming scan must never be interpreted as authoritative deletions.
+    raise SafetyError("Cannot scan storage: " + str(error)) from error
+
+
 def scan(root, content=True):
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         raise SafetyError("Invalid storage root: " + str(root))
     files, dirs, folded = {}, set(), {}
-    for base, names, filenames in os.walk(root, followlinks=False):
+    for base, names, filenames in os.walk(root, followlinks=False, onerror=scan_error):
         if Path(base) == root:
             names[:] = [n for n in names if n.casefold() not in IGNORED]
             filenames = [n for n in filenames if n.casefold() not in IGNORED]
@@ -178,8 +191,7 @@ def copy_atomic(src, dst, expected=None, owner=None):
     fd, tmp = tempfile.mkstemp(prefix=".mobileusb-copy-", dir=dst.parent)
     h = hashlib.sha256()
     try:
-        infd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(infd, "rb") as inp, os.fdopen(fd, "wb") as out:
+        with os.fdopen(fd, "wb") as out, os.fdopen(os.open(src, os.O_RDONLY | os.O_NOFOLLOW), "rb") as inp:
             if not stat.S_ISREG(os.fstat(inp.fileno()).st_mode):
                 raise SafetyError("Not a regular source file")
             while True:
