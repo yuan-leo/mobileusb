@@ -44,8 +44,8 @@ jobs:
           import unittest
           suite = unittest.defaultTestLoader.discover('tests')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.skipped or result.testsRun < 61:
-              raise SystemExit('All 61 or more tests must pass with no skips before release')
+          if not result.wasSuccessful() or result.skipped or result.testsRun < 95:
+              raise SystemExit('All 95 or more tests must pass with no skips before release')
           PY
 
       - name: Reproduce EXDEV and check the fixed Linux mount layout
@@ -86,12 +86,14 @@ jobs:
           VERSION=$(tr -d '\r\n' < VERSION)
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           TAG="v$VERSION"
-          test -f "docs/releases/$TAG.md"
+          NOTES="docs/releases/$TAG.md"
+          test -f "$NOTES"
+          TITLE=$(sed -n '1s/^# //p' "$NOTES")
+          test -n "$TITLE"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; refusing to overwrite it." >&2
             exit 1
           fi
           gh release create "$TAG" dist/mobileusb-upgrade.sh dist/mobileusb-fix-web-storage.sh dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$(git rev-parse HEAD)" \
-            --title "MobileUSB $TAG - atomic web storage fix" \
-            --notes-file "docs/releases/$TAG.md" --latest
+            --title "$TITLE" --notes-file "$NOTES" --latest

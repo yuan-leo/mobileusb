@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased - idle USB stability
+## 2.1.1 - idle USB stability
 
 - Leave an ejected volume ejected. Only an explicit refresh, acknowledged web
   sync, or a clean boot reconciles storage. No timer-driven unplug/replug.

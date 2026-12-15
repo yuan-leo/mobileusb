@@ -1,6 +1,6 @@
 # MobileUSB v2: web file manager and conservative two-way reconciliation
 
-> **Unreleased stability fix based on 2.1.0.** Ejection no longer triggers
+> **MobileUSB 2.1.1.** Ejection no longer triggers
 > automatic synchronization or reconnection. After a safe handoff, use **Sync**
 > to publish and reconnect, or **Force present** to show the existing image.
 > See [idle disconnect investigation and staged validation](docs/STABILITY.md).

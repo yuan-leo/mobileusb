@@ -11,7 +11,7 @@ and insertions without any user action.
 A controlled comparison used empty temporary directories, fake hardware
 operations, and a host reporting ejected on each of 12 timer ticks:
 
-| Observations | 2.1.0 | This branch |
+| Observations | 2.1.0 | 2.1.1 |
 | --- | ---: | ---: |
 | Disconnects | 12 | 0 |
 | Presentations | 12 | 0 |
@@ -64,9 +64,8 @@ cd "$srcdir"
 MOBILEUSB_TESTING=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-The package is an **unreleased build**. The version file is unchanged to avoid
-publishing a release; use the branch commit and installer SHA-256 to distinguish
-it from the older 2.1.0 asset.
+Download the [v2.1.1 installer and checksum](https://github.com/yuan-leo/mobileusb/releases/tag/v2.1.1).
+Verify the SHA-256 before use; older packages reuse the same installer filename.
 
 ## Staged rollout and evidence
 
